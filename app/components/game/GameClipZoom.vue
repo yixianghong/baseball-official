@@ -2,7 +2,7 @@
 import {
   clampView,
   formatClipTime,
-  isDoubleTap,
+  isTap,
   panView,
   pinchGeometry,
   pinchView,
@@ -10,6 +10,7 @@ import {
   ZOOM_LAYOUT,
   zoomTransform,
   type Point,
+  type TouchSession,
   type ZoomView,
 } from '~/utils/clip-zoom'
 import {
@@ -145,7 +146,12 @@ function measure() {
 
 const pointers = new Map<number, Point>()
 let gestureStart: { view: ZoomView; mid: Point; distance: number; count: number } | null = null
-let lastTap: { time: number; point: Point } | null = null
+
+/**
+ * 目前這一段觸碰（第一根手指按下到最後一根離開），放開時用來判斷是不是單點。
+ * `origin` 是第一根手指按下的位置，`maxMove` 量的是離它最遠的距離。
+ */
+let session: (Omit<TouchSession, 'endTime'> & { origin: Point }) | null = null
 
 function localPoint(event: PointerEvent): Point {
   const rect = stage.value!.getBoundingClientRect()
@@ -167,22 +173,28 @@ function resetGestureStart() {
 function onPointerDown(event: PointerEvent) {
   ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
   const point = localPoint(event)
-  pointers.set(event.pointerId, point)
-
-  if (pointers.size === 1) {
-    if (isDoubleTap(lastTap, event.timeStamp, point)) {
-      view.value = { ...RESET_VIEW }
-      lastTap = null
-    } else {
-      lastTap = { time: event.timeStamp, point }
+  if (pointers.size === 0) {
+    session = {
+      maxPointers: 0,
+      maxMove: 0,
+      startTime: event.timeStamp,
+      canceled: false,
+      origin: point,
     }
   }
+  pointers.set(event.pointerId, point)
+  if (session) session.maxPointers = Math.max(session.maxPointers, pointers.size)
   resetGestureStart()
 }
 
 function onPointerMove(event: PointerEvent) {
   if (!pointers.has(event.pointerId) || !gestureStart) return
-  pointers.set(event.pointerId, localPoint(event))
+  const moved = localPoint(event)
+  pointers.set(event.pointerId, moved)
+  if (session) {
+    const distance = Math.hypot(moved.x - session.origin.x, moved.y - session.origin.y)
+    session.maxMove = Math.max(session.maxMove, distance)
+  }
   const points = [...pointers.values()]
 
   if (gestureStart.count >= 2 && points.length >= 2) {
@@ -208,8 +220,37 @@ function onPointerMove(event: PointerEvent) {
 
 /** `pointercancel` 也走這裡 —— 少了它，被瀏覽器接管的那根手指會永遠留在 Map 裡。 */
 function onPointerEnd(event: PointerEvent) {
+  if (session && event.type === 'pointercancel') session.canceled = true
   pointers.delete(event.pointerId)
   resetGestureStart()
+
+  // 最後一根手指離開，這段觸碰結束
+  if (pointers.size === 0 && session) {
+    const ended = { ...session, endTime: event.timeStamp }
+    session = null
+    if (isTap(ended)) onTap()
+  }
+}
+
+// ---- 單點切換播放／暫停 ----
+
+/** 畫面中央閃一下的圖示；`feedbackKey` 讓連點時動畫重新開始。 */
+const feedback = ref<'play' | 'pause' | null>(null)
+const feedbackKey = ref(0)
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 載入中或失敗時不做事：那時畫面上蓋著狀態訊息，失敗時還有「關閉」按鈕。
+ * 圖示依**送出的指令**顯示，不等 YouTube 的 `onStateChange` 回來 ——
+ * 等回來那段延遲，正是這個回饋要蓋過去的。
+ */
+function onTap() {
+  if (status.value !== 'ready') return
+  feedback.value = playing.value ? 'pause' : 'play'
+  feedbackKey.value++
+  togglePlay()
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+  feedbackTimer = setTimeout(() => (feedback.value = null), 500)
 }
 
 // ---- 開關與返回鍵 ----
@@ -266,6 +307,7 @@ onBeforeUnmount(() => {
   document.documentElement.style.overflow = previousOverflow
   resizeObserver?.disconnect()
   if (poll) clearInterval(poll)
+  if (feedbackTimer) clearTimeout(feedbackTimer)
   player?.destroy()
   player = null
 })
@@ -322,6 +364,25 @@ onBeforeUnmount(() => {
             @pointerup="onPointerEnd"
             @pointercancel="onPointerEnd"
           />
+
+          <!-- 單點的回饋：在變形容器外（不跟著縮放），不擋觸控 -->
+          <span
+            v-if="feedback"
+            :key="feedbackKey"
+            data-testid="zoom-tap-feedback"
+            :data-icon="feedback"
+            class="tap-feedback pointer-events-none absolute top-1/2 left-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/50"
+            aria-hidden="true"
+          >
+            <svg v-if="feedback === 'pause'" class="size-7" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" />
+            </svg>
+            <svg v-else class="size-7" viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14Z"
+              />
+            </svg>
+          </span>
 
           <div
             v-if="status !== 'ready'"
@@ -386,7 +447,36 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <p class="px-4 pb-2 text-center text-xs text-white/60">兩指放大、單指拖曳、點兩下復原</p>
+      <p class="px-4 pb-2 text-center text-xs text-white/60">點一下暫停・兩指放大・單指拖曳</p>
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+/* 單點回饋：出現後 0.5 秒淡出並稍微放大，和一般影片 App 一樣 */
+.tap-feedback {
+  animation: tap-feedback 0.5s ease-out forwards;
+}
+
+/*
+ * 只動 `scale`：置中用的 `-translate-*-1/2` 在 Tailwind v4 是獨立的 `translate`
+ * 屬性，這裡再寫 `transform: translate(...)` 會位移兩次，圖示跑到右下角。
+ */
+@keyframes tap-feedback {
+  from {
+    opacity: 1;
+    scale: 0.9;
+  }
+  to {
+    opacity: 0;
+    scale: 1.15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tap-feedback {
+    animation-duration: 0.01s;
+    animation-delay: 0.4s;
+  }
+}
+</style>

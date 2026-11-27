@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   clampView,
   formatClipTime,
-  isDoubleTap,
+  isTap,
   MAX_ZOOM,
   panView,
   pinchGeometry,
@@ -81,23 +81,36 @@ describe('clampView', () => {
   })
 })
 
-describe('isDoubleTap（點兩下復原）', () => {
-  const first = { time: 1000, point: { x: 100, y: 100 } }
+describe('isTap（單點切換播放／暫停）', () => {
+  const tap = { maxPointers: 1, maxMove: 3, startTime: 1000, endTime: 1120, canceled: false }
 
-  it('短時間內在同一處點第二下', () => {
-    expect(isDoubleTap(first, 1250, { x: 110, y: 95 })).toBe(true)
+  it('短按、幾乎沒動：算單點', () => {
+    expect(isTap(tap)).toBe(true)
   })
 
-  it('間隔太久不算', () => {
-    expect(isDoubleTap(first, 1400, { x: 100, y: 100 })).toBe(false)
+  it('拖曳了 30px 再放開：不算', () => {
+    expect(isTap({ ...tap, maxMove: 30 })).toBe(false)
   })
 
-  it('點在不同的地方不算', () => {
-    expect(isDoubleTap(first, 1100, { x: 300, y: 100 })).toBe(false)
+  it('拖出去再拖回原位放開：不算（看的是最遠距離，不是起點終點）', () => {
+    // 呼叫端記的是整段的最遠距離，所以這裡就是 maxMove 很大
+    expect(isTap({ ...tap, maxMove: 80 })).toBe(false)
   })
 
-  it('沒有上一下', () => {
-    expect(isDoubleTap(null, 1000, { x: 0, y: 0 })).toBe(false)
+  it('按住 500ms 才放開：不算', () => {
+    expect(isTap({ ...tap, endTime: 1500 })).toBe(false)
+  })
+
+  it('兩指縮放後一根一根放開：不算（最多曾有兩根手指）', () => {
+    expect(isTap({ ...tap, maxPointers: 2 })).toBe(false)
+  })
+
+  it('被瀏覽器接管（pointercancel）：不算', () => {
+    expect(isTap({ ...tap, canceled: true })).toBe(false)
+  })
+
+  it('剛好在門檻上：算', () => {
+    expect(isTap({ ...tap, maxMove: 10, endTime: 1300 })).toBe(true)
   })
 })
 

@@ -177,3 +177,114 @@ describe('播放器載入失敗', () => {
     expect(component.emitted('close')).toHaveLength(1)
   })
 })
+
+/**
+ * spec「單點切換播放／暫停」。
+ *
+ * 時間用自己指定的 `timeStamp`，不靠真的等：判斷看的是事件上的時間差。
+ */
+describe('單點切換播放／暫停', () => {
+  function pointer(type: string, id: number, x: number, y: number, time: number) {
+    const event = new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true })
+    Object.defineProperty(event, 'timeStamp', { value: time })
+    $('[data-testid="zoom-gesture"]')!.dispatchEvent(event)
+  }
+
+  /** 一根手指在同一點按下、放開 */
+  function tap(time = 1000) {
+    pointer('pointerdown', 1, 100, 100, time)
+    pointer('pointerup', 1, 100, 100, time + 80)
+  }
+
+  async function mountPlaying() {
+    await mount()
+    ready() // onReady + 狀態變成播放中
+    await flushPromises()
+  }
+
+  it('播放中點一下：暫停，中央閃暫停圖示', async () => {
+    await mountPlaying()
+    tap()
+    await flushPromises()
+
+    expect(yt.player.pauseVideo).toHaveBeenCalledTimes(1)
+    const icon = $('[data-testid="zoom-tap-feedback"]')!
+    expect(icon.dataset.icon).toBe('pause')
+    // 回饋在變形容器外，不跟著縮放
+    expect($('[data-testid="zoom-layout"]')!.contains(icon)).toBe(false)
+  })
+
+  it('暫停中點一下：繼續播放，中央閃播放圖示', async () => {
+    await mountPlaying()
+    yt.state.options.events.onStateChange({ data: 2, target: yt.player })
+    await flushPromises()
+
+    tap()
+    await flushPromises()
+    expect(yt.player.playVideo).toHaveBeenCalledTimes(1)
+    expect($('[data-testid="zoom-tap-feedback"]')!.dataset.icon).toBe('play')
+  })
+
+  it('拖曳一段距離後放開：播放狀態不變', async () => {
+    await mountPlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointermove', 1, 140, 100, 1040)
+    pointer('pointerup', 1, 140, 100, 1080)
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+    expect(yt.player.playVideo).not.toHaveBeenCalled()
+  })
+
+  it('拖出去再拖回原位放開：也不算單點', async () => {
+    await mountPlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointermove', 1, 180, 100, 1040)
+    pointer('pointermove', 1, 100, 100, 1080)
+    pointer('pointerup', 1, 100, 100, 1100)
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+  })
+
+  it('兩指縮放後依序放開：播放狀態不變', async () => {
+    await mountPlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointerdown', 2, 200, 100, 1010)
+    pointer('pointerup', 2, 200, 100, 1050)
+    // 最後這根手指幾乎沒動、時間也很短 —— 只看放開那一刻的話會被當成單點
+    pointer('pointerup', 1, 100, 100, 1080)
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+  })
+
+  it('按住太久才放開：播放狀態不變', async () => {
+    await mountPlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointerup', 1, 100, 100, 1500)
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+  })
+
+  it('被瀏覽器接管（pointercancel）：播放狀態不變', async () => {
+    await mountPlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointercancel', 1, 100, 100, 1050)
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+  })
+
+  it('播放器還沒就緒時點一下：不做任何事', async () => {
+    await mount() // 不呼叫 ready()
+    tap()
+    await flushPromises()
+
+    expect(yt.player.pauseVideo).not.toHaveBeenCalled()
+    expect(yt.player.playVideo).not.toHaveBeenCalled()
+    expect($('[data-testid="zoom-tap-feedback"]')).toBeNull()
+  })
+
+  it('提示寫的是單點暫停，不再提點兩下', async () => {
+    await mount()
+    expect(document.body.textContent).toContain('點一下暫停')
+    expect(document.body.textContent).not.toContain('點兩下')
+  })
+})

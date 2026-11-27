@@ -24,9 +24,12 @@ export const ZOOM_LAYOUT = { width: 1920, height: 1080 } as const
  */
 export const MAX_ZOOM = 4
 
-/** 點兩下的判斷：兩次點擊間隔與位移的上限。 */
-export const DOUBLE_TAP_MS = 300
-export const DOUBLE_TAP_DISTANCE = 30
+/**
+ * 單點（切換播放／暫停）的門檻。超過任何一個就不是單點，而是拖曳或按住。
+ * 經驗值：手指點下去本來就會晃幾個像素，10px 以內都還是「點」。
+ */
+export const TAP_MAX_MOVE = 10
+export const TAP_MAX_MS = 300
 
 export interface ZoomView {
   /** 使用者的縮放倍率，1 = 剛好塞滿容器。 */
@@ -105,20 +108,34 @@ export function pinchGeometry(a: Point, b: Point): { mid: Point; distance: numbe
   }
 }
 
+/** 一段觸碰：第一根手指按下到最後一根手指離開。 */
+export interface TouchSession {
+  /** 期間最多同時有幾根手指。⚠️ 要記整段，放開的那一刻永遠只剩一根。 */
+  maxPointers: number
+  /**
+   * 期間離起點最遠的距離。⚠️ 不能只比起點與終點：拖出去再拖回原位放開，
+   * 起點終點幾乎重疊，卻明明是一次拖曳。
+   */
+  maxMove: number
+  startTime: number
+  endTime: number
+  /** 被瀏覽器接管（`pointercancel`）的觸碰一律不算。 */
+  canceled: boolean
+}
+
 /**
- * 這一下是不是「點兩下」的第二下。
+ * 這段觸碰是不是「單點」。
  *
- * 位移也要看：兩次點在畫面兩端不是點兩下，是使用者在點不同的地方。
+ * 拿掉了點兩下（見 `openspec/changes/clip-player-tap-to-pause/design.md`），
+ * 所以放開時就能判斷、立刻切換，不必等第二下。條件全部成立才算 ——
+ * 拖曳或縮放結束時誤觸暫停，看起來就像播放器壞了。
  */
-export function isDoubleTap(
-  previous: { time: number; point: Point } | null,
-  time: number,
-  point: Point,
-): boolean {
-  if (!previous) return false
+export function isTap(session: TouchSession): boolean {
   return (
-    time - previous.time <= DOUBLE_TAP_MS &&
-    Math.hypot(point.x - previous.point.x, point.y - previous.point.y) <= DOUBLE_TAP_DISTANCE
+    !session.canceled &&
+    session.maxPointers === 1 &&
+    session.maxMove <= TAP_MAX_MOVE &&
+    session.endTime - session.startTime <= TAP_MAX_MS
   )
 }
 
