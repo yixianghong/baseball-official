@@ -25,15 +25,13 @@
  * **新增任何外部服務的金鑰時，記得回來加一行。**
  *
  * ## 為什麼不用 Puppeteer
- * Node 內建的 `WebSocket` 直接講得了 Chrome DevTools Protocol，而這支腳本只需要
- * 「開分頁、設視窗、拍照」三件事。少一個 devDependency，就少一次「Chromium 下載
- * 失敗導致 CI 掛掉」。
+ * 見 `scripts/lib/chrome.mjs`（和 `scripts/startup-images.mjs` 共用）。
  */
 import { spawn } from 'node:child_process'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { launchChrome } from './lib/chrome.mjs'
 import { SCENES, VIEWPORTS } from './screenshot-scenes.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -44,14 +42,6 @@ const ORIGIN = `http://localhost:${PORT}`
 
 /** 整頁截圖的高度上限。超過的話那張圖在文章裡也沒有人看得完。 */
 const MAX_FULL_PAGE_HEIGHT = 12_000
-
-const CHROME_PATHS = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-]
 
 /**
  * ⚠️ 和 `tests/e2e/bff.test.ts` 同一份隔離清單。
@@ -135,74 +125,7 @@ function run(command, args, env) {
   })
 }
 
-// ── Chrome DevTools Protocol（只用到最小的一組） ────────────────────
-
-/**
- * 連上 CDP 並包成「送指令／等回應」的介面。
- *
- * 用 flat session（`flatten: true`）：所有分頁共用同一條 WebSocket，指令靠
- * `sessionId` 分流，不必替每個分頁各開一條連線。
- */
-async function connectCdp(webSocketUrl) {
-  const socket = new WebSocket(webSocketUrl)
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', () => reject(new Error('無法連上 Chrome 的除錯介面')), {
-      once: true,
-    })
-  })
-
-  let nextId = 0
-  const pending = new Map()
-  const waiters = []
-
-  socket.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data)
-    if (message.id !== undefined) {
-      const entry = pending.get(message.id)
-      if (!entry) return
-      pending.delete(message.id)
-      if (message.error) entry.reject(new Error(`${entry.method}: ${message.error.message}`))
-      else entry.resolve(message.result ?? {})
-      return
-    }
-    // 事件：喚醒所有在等這個 method 的人
-    for (let i = waiters.length - 1; i >= 0; i -= 1) {
-      const waiter = waiters[i]
-      if (waiter.method !== message.method) continue
-      if (waiter.sessionId && waiter.sessionId !== message.sessionId) continue
-      waiters.splice(i, 1)
-      waiter.resolve(message.params ?? {})
-    }
-  })
-
-  return {
-    send(method, params = {}, sessionId) {
-      const id = (nextId += 1)
-      const payload = { id, method, params }
-      if (sessionId) payload.sessionId = sessionId
-      socket.send(JSON.stringify(payload))
-      return new Promise((resolve, reject) => pending.set(id, { resolve, reject, method }))
-    },
-    /** 等一個事件，逾時就放棄（頁面可能根本不會發 load，例如完全由快取回應）。 */
-    waitForEvent(method, sessionId, timeoutMs = 15_000) {
-      return new Promise((resolve) => {
-        const waiter = { method, sessionId, resolve }
-        waiters.push(waiter)
-        setTimeout(() => {
-          const index = waiters.indexOf(waiter)
-          if (index !== -1) {
-            waiters.splice(index, 1)
-            resolve(null)
-          }
-        }, timeoutMs)
-      })
-    },
-    close() {
-      socket.close()
-    },
-  }
-}
+// ── Chrome DevTools Protocol ───────────────────────────────────────
 
 /** 在分頁裡跑一段程式碼，回傳它的值。 */
 async function evaluate(cdp, sessionId, expression) {
@@ -246,30 +169,6 @@ async function waitForServer(timeoutMs = 60_000) {
     await sleep(300)
   }
   throw new Error('伺服器在時限內沒有起來')
-}
-
-/** 等 Chrome 的除錯介面開好，順便拿到那條 WebSocket 位址。 */
-async function waitForCdp(timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://localhost:${CDP_PORT}/json/version`)
-      if (response.ok) return await response.json()
-    } catch {
-      // 還沒起來
-    }
-    await sleep(200)
-  }
-  throw new Error('Chrome 的除錯介面沒有開起來')
-}
-
-/** 找一個裝好的 Chrome。找不到就明講，而不是讓 spawn 噴一句 ENOENT。 */
-async function findChrome() {
-  if (process.env.CHROME_PATH) return process.env.CHROME_PATH
-  for (const candidate of CHROME_PATHS) {
-    if (await exists(candidate)) return candidate
-  }
-  throw new Error('找不到 Chrome。請安裝 Google Chrome，或用 CHROME_PATH 指定執行檔位置')
 }
 
 /**
@@ -486,54 +385,23 @@ async function main() {
   })
 
   let chrome
-  let userDataDir
-  let cdp
   try {
     await waitForServer()
     const cookies = await loginCookie()
 
-    const chromePath = await findChrome()
     log('▶ 啟動無頭 Chrome…')
-    userDataDir = await mkdtemp(path.join(tmpdir(), 'blog-screenshots-'))
-    chrome = spawn(
-      chromePath,
-      [
-        '--headless=new',
-        `--remote-debugging-port=${CDP_PORT}`,
-        `--user-data-dir=${userDataDir}`,
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--hide-scrollbars',
-        '--force-color-profile=srgb',
-        '--disable-lcd-text',
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'ignore'] },
-    )
-
-    const version = await waitForCdp()
-    cdp = await connectCdp(version.webSocketDebuggerUrl)
+    chrome = await launchChrome({ port: CDP_PORT, profilePrefix: 'blog-screenshots-' })
 
     log(`▶ 拍 ${scenes.length} 張…\n`)
     for (const scene of scenes) {
-      const result = await capture(cdp, scene, cookies)
+      const result = await capture(chrome.cdp, scene, cookies)
       const kb = Math.round(result.size / 1024)
       log(`   ✓ ${scene.name}.png  ${kb}KB  (h=${result.height})  ${scene.description ?? ''}`)
     }
     log(`\n完成：${path.relative(ROOT, OUT_DIR)}/`)
   } finally {
-    cdp?.close()
-    chrome?.kill()
     server.kill()
-    /*
-     * Chrome 被 kill 之後還會再寫一下 profile，所以要等它真的結束 ——
-     * 不等的話 `rm` 會噴 ENOTEMPTY，而那發生在截圖已經全部成功之後，
-     * 看起來就像整支腳本失敗了。清不掉也只是暫存目錄，不值得讓它變成錯誤。
-     */
-    if (userDataDir) {
-      await sleep(500)
-      await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
-    }
+    await chrome?.close()
   }
 }
 

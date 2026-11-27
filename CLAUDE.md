@@ -1444,6 +1444,27 @@ gcloud scheduler jobs create http game-reminders \
 
 iOS 必須先「加入主畫面」才能訂閱推播，這是系統限制，前台頁尾直接把這件事寫出來。
 
+**iOS 啟動圖（`apple-touch-startup-image`）是唯一蓋得住冷啟動黑畫面的東西。**
+從主畫面打開 App 時，CDN 沒命中（超過約 11 分鐘沒人看）就要等冷啟動加 SSR
+約 3 秒，而那段時間 **HTML 還沒抵達** —— 放在頁面裡的 splash 元件根本還不存在，
+能畫出東西的只有 iOS 的系統啟動畫面。沒宣告啟動圖時它是一片純色，在
+`black-translucent` 下看起來就是黑畫面。它**不縮短**等待，只是讓等待看起來像
+「它在開」而不是「它壞了」。
+
+- 機型清單只有一份：`shared/constants/startup-images.json`。`<head>` 宣告、
+  產圖腳本與測試都讀它。圖用 `pnpm startup-images` 產生並**進版控**
+  （App Hosting 的建置環境沒有 Chrome）。換隊徽時重跑一次。
+- ⚠️ **iOS 只認尺寸完全吻合的圖，對不上就安靜地退回純色。** 新機型的規格
+  不在清單上時，用實機量 `screen.width`／`screen.height`／`devicePixelRatio`，
+  在 JSON 加一筆再重跑。目前只做直向（橫向打開一樣是純色）。
+- ⚠️ **media query 一定要帶像素比**：414×896 同時是 iPhone 11（@2）與
+  11 Pro Max（@3），只比寬高的話其中一台會拿到另一台的圖。
+- ⚠️ **不能用 Chrome 命令列的 `--screenshot` 產圖。** 無頭視窗有最小寬度（約
+  500px），版面用那個寬度排、截圖再從左邊裁 —— 尺寸對、**字標偏右**。腳本改用
+  CDP 的 `Emulation.setDeviceMetricsOverride`，並共用 `scripts/lib/chrome.mjs`。
+- `icon-512.png` 的底色剛好是 `#071221`（和頁面一致），所以整張貼上去不必去背。
+  換圖示之後要重新確認，否則啟動圖中間會多一塊方框。
+
 **⚠️ SW 換版時不能當場 `location.reload()`。** `skipWaiting()` + `clients.claim()`
 讓新版立刻接管，舊頁面引用的 `_nuxt` 檔名可能已經不存在，所以一定要重新載入 ——
 但原本是**當場**重整，會在任何時候把頁面砍掉：錄影錄到一半、自動儲存還在

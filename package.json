@@ -14,6 +14,7 @@
     "start": "node .output/server/index.mjs",
     "seed": "node --env-file=.env scripts/seed-firestore.mjs",
     "screenshots": "node scripts/screenshots.mjs",
+    "startup-images": "node scripts/startup-images.mjs",
     "youtube:auth": "node scripts/youtube-auth.mjs",
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",

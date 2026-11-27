@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { $fetch, fetch, setup } from '@nuxt/test-utils/e2e'
+import { STARTUP_DEVICES, startupImageLinks } from '../../shared/constants/startup-images'
 
 /**
  * 端對端整合測試 —— 驗證「瀏覽器 → BFF → 資料層」的完整鏈路。
@@ -1291,6 +1292,30 @@ describe('PWA', () => {
     expect(html).toContain('/manifest.webmanifest')
     expect(html).toContain('apple-touch-icon')
     expect(html).toContain('name="theme-color"')
+  })
+
+  /*
+   * iOS 主畫面 App 的啟動圖。對不上的機型會安靜地退回黑畫面，所以每一條宣告
+   * 都要真的出現在 HTML 上（清單本身與圖檔尺寸由 unit 測試守著）。
+   */
+  it('首頁宣告了每一張 iOS 啟動圖', async () => {
+    const html = await $fetch<string>('/')
+
+    for (const link of startupImageLinks()) {
+      expect(html, link.href).toContain(`href="${link.href}"`)
+      expect(html, link.href).toContain(`media="${link.media}"`)
+    }
+    expect(html.match(/rel="apple-touch-startup-image"/g)).toHaveLength(STARTUP_DEVICES.length)
+  })
+
+  it('啟動圖可以被快取，而且不帶 cookie', async () => {
+    const [first] = startupImageLinks()
+    const response = await fetch(first!.href)
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('image/png')
+    expect(response.headers.get('cache-control')).toBe('public, max-age=3600, s-maxage=86400')
+    expect(response.headers.get('set-cookie')).toBeNull()
   })
 })
 

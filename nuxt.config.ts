@@ -1,4 +1,5 @@
 import tailwindcss from '@tailwindcss/vite'
+import { STARTUP_IMAGE_DIR, startupImageLinks } from './shared/constants/startup-images'
 import { COLOR_MODE_BOOTSTRAP } from './shared/constants/theme'
 
 /**
@@ -332,6 +333,7 @@ export default defineNuxtConfig({
       '/icon-512.png': { headers: { 'cache-control': ICON_CACHE } },
       '/apple-touch-icon.png': { headers: { 'cache-control': ICON_CACHE } },
       '/favicon.svg': { headers: { 'cache-control': ICON_CACHE } },
+      [`${STARTUP_IMAGE_DIR}/**`]: { headers: { 'cache-control': ICON_CACHE } },
 
       // 公開頁面
       '/': { headers: { 'cache-control': PUBLIC_CACHE } },
@@ -420,6 +422,13 @@ export default defineNuxtConfig({
         { rel: 'manifest', href: '/manifest.webmanifest' },
         // iOS 不看 manifest 的 icons，安裝到主畫面時只認這個
         { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+        /*
+         * iOS 主畫面 App 的啟動圖：HTML 還沒抵達時（冷啟動約 3 秒）畫面上唯一
+         * 畫得出來的東西，沒有它就是一片黑。iOS 只認寬、高、像素比全部吻合的那一張，
+         * 對不上就安靜地退回純色。清單與原因在 `shared/constants/startup-images.ts`，
+         * 圖由 `pnpm startup-images` 產生。非 iOS 的瀏覽器不會下載這些圖。
+         */
+        ...startupImageLinks(),
       ],
     },
   },
