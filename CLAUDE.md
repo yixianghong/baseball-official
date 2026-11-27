@@ -1153,30 +1153,54 @@ Google 沒公布數字，依頻道信譽浮動（實務約 15～50），觸頂�
 `visibleClips()` **只渲染非 private 的片段**：私人影片嵌進去只會顯示「無法播放」，
 而那是訪客看到的畫面。寧可少一段，也不要一個壞掉的播放器。
 
-**前台預設只載縮圖**（`i.ytimg.com`），點了才換成 iframe —— 一場最多十四段，
-十四個 YouTube 播放器會把手機直接拖垮。CSP 的 `frame-src` 只開
-`youtube-nocookie.com` 一個來源，沒有這一條會 fallback 到 `default-src 'self'`
-而整個被擋，症狀只有 console 一行 `Refused to frame`。
+**前台只有縮圖**（`i.ytimg.com`），點了直接開全畫面播放器（`GameClipZoom`）——
+頁面上一個 iframe 都不放，一場最多十四段，十四個 YouTube 播放器會把手機直接拖垮。
+⚠️ **曾經是兩條路**：先在卡片裡用 YouTube 原生播放器播、播放中再按「放大看」進入
+可縮放的播放器。同一支影片兩種播放器，使用者覺得不夠單純，所以改成只有一條路
+（`openspec/changes/zoomable-youtube-player/design.md` 的 D7）。不要「順手」把
+內嵌原生播放器加回來。CSP 的 `frame-src` 只開 `youtube-nocookie.com` 一個來源，
+沒有這一條會 fallback 到 `default-src 'self'` 而整個被擋，症狀只有 console 一行
+`Refused to frame`。
 
-**⚠️ 沒有任何參數可以把播放器上的標題列與 YouTube 標誌拿掉。**
-`modestbranding` 在 2023/08/15 被停用，加了完全沒有效果。實測（無頭 Chrome，
-390px）確認過三件事：
+**全畫面播放器：兩指縮放靠的是放大 iframe 本身。** 影片在跨網域的 iframe 裡，
+頁面拿不到像素，所以唯一能放大的東西是 iframe 元素。做的時候確認過的事：
 
+- ⚠️ **YouTube 依 iframe 內部的視窗大小挑畫質，外層的 `transform` 影響不到它。**
+  所以 iframe 的版面**固定 1920×1080**、再 `scale()` 縮到螢幕上，「放大」只是縮得
+  比較少。實測 iPhone PWA：390px 寬的小 iframe 只拿到 720p；大版面放大到 4 倍仍是
+  1080p、拖曳 60 fps。反過來把小 iframe 直接 `scale(2)`，畫質停在 720p，放大只是
+  放大模糊。實驗頁在 `docs/spikes/youtube-zoom-quality.html`，YouTube 改行為時可以重跑。
+- **控制列是自己做的**（IFrame API 驅動）：手勢層蓋在 iframe 上，YouTube 自己的
+  按鈕點不到；觸控一旦被 iframe 收走就拿不回來，沒辦法「多指才攔」。控制列放在
+  變形容器**外面**，放大到上限也不會被裁掉。縮放的計算全在 `app/utils/clip-zoom.ts`
+  （純函式）。
+- 剛開始播的幾秒**有時候**是糊的：新播放器要先估網速，已下載的低畫質片段會先播完。
+  指定畫質的官方 API（`setPlaybackQuality`）2019 年就沒有作用了。不是每次都發生，
+  目前不處理。
+
+**IFrame API 的腳本（`www.youtube.com`，CSP 的 `script-src` 只多開這一個）與
+`GameClipZoom` 元件都是第一次點縮圖才載入的**，只瀏覽不播放的訪客什麼都不用付。
+⚠️ **政策的界線**：YouTube 的開發者政策禁止修改或遮蔽播放器，自己的控制列在灰色
+地帶，而**前台所有播放都走它**。不嘗試藏掉 YouTube 的標題列與標誌、不擋廣告；
+真的被要求時，退回方式是把縮圖改回內嵌 `clipEmbedUrl()` 的原生播放器。
+返回鍵靠 `history.pushState` 一筆（展開 vue-router 原本的 state，它在 `popstate`
+時要讀那幾個欄位），只關掉播放器、不離開比賽頁。
+
+**`clipEmbedUrl()`（原生內嵌播放器）現在只剩後台的逐局紀錄在用。** 它的參數是實測挑的：
+
+- ⚠️ **沒有任何參數可以把播放器上的標題列與 YouTube 標誌拿掉。** `modestbranding`
+  在 2023/08/15 被停用，加了完全沒有效果。
 - **沒有真的播起來的播放器最擋畫面** —— 停在封面時，標題、頻道頭像、正中央的
   紅色播放鈕與「觀看平台：YouTube」幾乎蓋掉半個畫面；真的在播的時候那些
-  **會自己隱藏**。所以 `autoplay=1` 不是為了省一次點擊，是為了讓畫面乾淨。
-  它有效的前提是 **iframe 在使用者點了縮圖之後才建立**（那一次點擊會被算成
-  播放的使用者操作）——「一進頁面就放十四個 iframe」除了慢，還會全部卡在
-  封面狀態。
+  **會自己隱藏**。所以 `autoplay=1` 不是為了省一次點擊，是為了讓畫面乾淨，
+  而它有效的前提是 **iframe 在使用者點擊之後才建立**。
 - `controls=0` 只拿掉下面那條控制列，**暫停時那一整片標題與品牌照樣出現**，
-  而代價是不能拖進度、沒有全螢幕鈕。一段是半局六到八分鐘，所以不用。
-- 那些覆蓋物都是**固定像素高度**，所以播放器越小被擋的比例越高。在三欄網格裡
-  一格只有兩百多像素高，等於蓋掉快一半 —— **唯一有效的做法是把播放器放大**，
-  所以 `GameClips` 讓正在播的那一段展開成整列寬度。
+  而代價是不能拖進度、沒有全螢幕鈕，所以不用。
+- 那些覆蓋物都是**固定像素高度**，所以播放器越小被擋的比例越高 ——
+  唯一有效的做法是把播放器放大。
 
-`clipEmbedUrl()` 現在帶 `autoplay=1&rel=0&playsinline=1`，
-`tests/unit/game-logic.test.ts` 的 `clipEmbedUrl` 那組守著（包含「不要再加
-`modestbranding`」）。
+`clipEmbedUrl()` 帶 `autoplay=1&rel=0&playsinline=1`，`tests/unit/game-logic.test.ts`
+的 `clipEmbedUrl` 那組守著（包含「不要再加 `modestbranding`」）。
 
 **檔名要排得出比賽順序**：局數補零（第 10 局不會排在第 2 局前面），
 上下半靠「上」(U+4E0A) 的碼位小於「下」(U+4E0B) —— 換成別的字會壞掉，

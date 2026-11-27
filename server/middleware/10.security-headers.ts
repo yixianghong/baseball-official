@@ -73,7 +73,16 @@ function buildCsp(): string {
     'img-src': ["'self'", 'data:', 'https:'],
     'font-src': ["'self'", 'data:'],
     'style-src': ["'self'", "'unsafe-inline'"],
-    'script-src': ["'self'", "'unsafe-inline'"],
+    /*
+     * 只多開 `www.youtube.com` 一個來源：前台的全畫面影片播放器要用 YouTube 的
+     * IFrame Player API（`app/utils/youtube-player.ts`）。手勢層蓋住了 iframe，
+     * 播放控制只能靠這支 API。它的 `iframe_api` 會再載入同網域的
+     * `www-widgetapi.js`，所以開的是網域而不是單一檔案。
+     *
+     * 腳本只在第一次點影片縮圖時才插入，只瀏覽不播放的訪客完全不會載入。
+     * 播放器建立時帶 nocookie host，所以 `frame-src` 不必多開 `youtube.com`。
+     */
+    'script-src': ["'self'", "'unsafe-inline'", 'https://www.youtube.com'],
     /*
      * 前端原則上只能打自己的 BFF，這裡只開一個例外：
      * 賽事錄影的片段由瀏覽器**直傳** YouTube（見 `server/utils/youtube.ts`）。

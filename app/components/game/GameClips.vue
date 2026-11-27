@@ -1,22 +1,19 @@
 <script setup lang="ts">
 import type { GameClip } from '#shared/schemas/game'
-import { clipEmbedUrl, clipThumbnailUrl, HALF_LABELS, visibleClips } from '#shared/schemas/game'
+import { clipThumbnailUrl, HALF_LABELS, visibleClips } from '#shared/schemas/game'
 import { describeHalfInning, playsOf, type Play } from '#shared/schemas/play'
 
 /**
  * 這一場的錄影片段（見 `docs/game-recording-plan.md`）。
  *
- * ## 為什麼預設只畫縮圖
- * 一場七局最多十四段。十四個 YouTube iframe 各自是一個完整的播放器，
- * 在手機上會直接把頁面拖垮 —— 而訪客通常只想看其中一兩段。
- * 所以預設是縮圖 + 播放鈕，**點下去才換成 iframe**。
+ * ## 只有縮圖，點了直接開全畫面播放器
+ * 頁面上只畫縮圖，點下去開 `GameClipZoom`：佔滿視窗、可以兩指放大的播放器。
+ * 曾經是兩段 —— 先在卡片裡用 YouTube 原生播放器播、播放中再按「放大看」——
+ * 同一支影片有兩種播放器可選，操作不夠單純，所以改成只有一條路
+ * （`openspec/changes/zoomable-youtube-player/design.md` 的 D7）。
  *
- * ## 播放中的那一段會佔滿整列
- * YouTube 播放器上的標題列、控制列與品牌標誌都是**固定像素高度**，所以播放器
- * 越小、被擋掉的比例越高 —— 在三欄網格裡一格只有兩百多像素高，那些東西幾乎
- * 蓋掉半個畫面。而**沒有任何參數可以把它們拿掉**（`modestbranding` 在 2023 年
- * 就被停用了，見 `clipEmbedUrl`），唯一有效的做法就是讓畫面變大。
- * 所以點下去的那一段會展開成整列的寬度，其餘維持縮圖。
+ * 一場最多十四段，頁面上一個 iframe 都不放，手機才撐得住；
+ * 播放器的元件與 YouTube IFrame API 都是**第一次點縮圖才載入**。
  *
  * ## 為什麼有些片段不會出現
  * 透過 API 上傳的影片一律是私人的（未通過 YouTube 合規稽核的專案強制如此），
@@ -43,15 +40,28 @@ const clips = computed(() => visibleClips(props.clips))
  * 每一段底下那一行賽況（「#24 三壘安打、#56 三振」）。
  *
  * 一面縮圖牆本來只有「第 3 局上」這種標題，點開之前看不出任何內容 ——
- * 而一段是六到八分鐘。有了這一行，訪客掃一眼就知道哪一段值得點。
+ * 有了這一行，訪客掃一眼就知道哪一段值得點。
  */
 function summary(clip: GameClip): string {
   if (!props.plays?.length) return ''
   return describeHalfInning(playsOf(props.plays, clip.inning, clip.half))
 }
 
-/** 目前展開成播放器的那一段。同時只留一個 —— 兩個影片一起播沒有意義。 */
-const playing = ref('')
+/** 正在播的那一段。同時只有一個播放器。 */
+const playing = ref<GameClip | null>(null)
+
+/** 關掉播放器後焦點回到剛剛點的縮圖，鍵盤使用者才不會被丟回頁首。 */
+let opener: HTMLElement | null = null
+
+function play(clip: GameClip, event: MouseEvent) {
+  opener = event.currentTarget as HTMLElement
+  playing.value = clip
+}
+
+function close() {
+  playing.value = null
+  nextTick(() => opener?.focus())
+}
 
 function label(clip: GameClip): string {
   return `第 ${clip.inning} 局${HALF_LABELS[clip.half]}`
@@ -69,25 +79,13 @@ function label(clip: GameClip): string {
         v-for="clip in clips"
         :key="clip.videoId"
         class="surface-card overflow-hidden rounded-xl border border-border bg-surface-raised"
-        :class="playing === clip.videoId ? 'sm:col-span-2 lg:col-span-3' : ''"
       >
-        <!-- 16:9 的框先佔好位，換成 iframe 時版面才不會跳 -->
         <div class="relative aspect-video bg-ink">
-          <iframe
-            v-if="playing === clip.videoId"
-            :src="clipEmbedUrl(clip.videoId)"
-            :title="label(clip)"
-            class="absolute inset-0 size-full"
-            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
-            allowfullscreen
-          />
-
           <button
-            v-else
             type="button"
             class="group absolute inset-0 size-full"
             :aria-label="`播放${label(clip)}`"
-            @click="playing = clip.videoId"
+            @click="play(clip, $event)"
           >
             <!--
               縮圖用 `object-cover`：YouTube 的 hqdefault 是 4:3，直接放進
@@ -120,5 +118,13 @@ function label(clip: GameClip): string {
         </div>
       </li>
     </ul>
+
+    <!-- Lazy：播放器元件是第一次點縮圖才載入的獨立 chunk -->
+    <LazyGameClipZoom
+      v-if="playing"
+      :video-id="playing.videoId"
+      :title="label(playing)"
+      @close="close"
+    />
   </section>
 </template>

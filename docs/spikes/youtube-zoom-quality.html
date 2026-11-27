@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- 讓 iPhone「加入主畫面」後以 standalone 開啟，模擬正式站的 PWA -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>放大畫質實驗</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.5 -apple-system,
+          system-ui,
+          sans-serif;
+        background: #111;
+        color: #eee;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) 24px env(safe-area-inset-left);
+      }
+      header {
+        padding: 12px;
+      }
+      h1 {
+        font-size: 17px;
+        margin: 0 0 8px;
+      }
+      .groups {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .groups button,
+      .ctrl button {
+        font: inherit;
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid #555;
+        background: #222;
+        color: #eee;
+      }
+      .groups button.on {
+        background: #0b8a7a;
+        border-color: #0b8a7a;
+      }
+      .desc {
+        color: #aaa;
+        font-size: 13px;
+        margin: 8px 0 0;
+      }
+
+      /* 播放器的框：16:9、裁掉超出的部分 */
+      #stage {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        background: #000;
+      }
+      /* iframe 的版面尺寸由 JS 決定；左上角對齊，transform 從左上角算 */
+      #frame-wrap {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+      }
+      #frame-wrap iframe,
+      #frame-wrap > div {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+      /* 手勢層：只有 C 組會出現。必須是 HTML 元素（見 CLAUDE.md 的 touch-action 坑） */
+      #gesture {
+        position: absolute;
+        inset: 0;
+        touch-action: none;
+        display: none;
+      }
+
+      .ctrl {
+        display: flex;
+        gap: 6px;
+        padding: 12px;
+        flex-wrap: wrap;
+      }
+      table {
+        width: calc(100% - 24px);
+        margin: 0 12px;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      td {
+        padding: 4px 6px;
+        border-bottom: 1px solid #333;
+        vertical-align: top;
+      }
+      td:first-child {
+        color: #aaa;
+        white-space: nowrap;
+        width: 9em;
+      }
+      #quality {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .good {
+        color: #4ade80;
+      }
+      .ok {
+        color: #facc15;
+      }
+      .bad {
+        color: #f87171;
+      }
+      #log {
+        margin: 12px;
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
+        color: #aaa;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>放大畫質實驗</h1>
+      <div class="groups" id="groups"></div>
+      <p class="desc" id="desc"></p>
+    </header>
+
+    <div id="stage">
+      <div id="frame-wrap"><div id="player"></div></div>
+      <div id="gesture"></div>
+    </div>
+
+    <div class="ctrl">
+      <button id="play">播放</button>
+      <button id="pause">暫停</button>
+      <button id="reset">縮放復原</button>
+      <button id="copy">複製結果</button>
+    </div>
+
+    <table>
+      <tr>
+        <td>播放畫質</td>
+        <td id="quality">—</td>
+      </tr>
+      <tr>
+        <td>10 秒後畫質</td>
+        <td id="q10">（播放 10 秒後記錄）</td>
+      </tr>
+      <tr>
+        <td>可用畫質</td>
+        <td id="levels">—</td>
+      </tr>
+      <tr>
+        <td>iframe 版面</td>
+        <td id="layout">—</td>
+      </tr>
+      <tr>
+        <td>螢幕上顯示</td>
+        <td id="shown">—</td>
+      </tr>
+      <tr>
+        <td>使用者縮放</td>
+        <td id="zoom">1.00×</td>
+      </tr>
+      <tr>
+        <td>裝置</td>
+        <td id="device">—</td>
+      </tr>
+      <tr>
+        <td>拖曳幀率</td>
+        <td id="fps">（拖曳時量測）</td>
+      </tr>
+    </table>
+    <pre id="log"></pre>
+
+    <script>
+      /*
+       * 實驗只回答一個問題：放大之後 YouTube 會不會送夠高的畫質。
+       * 四組一次只跑一組 —— 同時開四個播放器會互搶頻寬，畫質就不是版面決定的了。
+       *
+       *   A 現況版面（容器大小），不縮放
+       *   B 1920×1080 版面，縮到容器寬（一倍）
+       *   C 1920×1080 版面，預設放大兩倍，可以兩指縮放／拖曳
+       *   D 現況版面，直接 scale(2)（對照組，預期會糊）
+       */
+      const GROUPS = {
+        A: { big: false, zoom: 1, gesture: false, desc: 'A：現況版面（約 390×219），不縮放' },
+        B: { big: true, zoom: 1, gesture: false, desc: 'B：iframe 版面 1920×1080，縮小到螢幕寬' },
+        C: {
+          big: true,
+          zoom: 2,
+          gesture: true,
+          desc: 'C：1920×1080 版面，放大兩倍；可兩指縮放、單指拖曳、點兩下復原',
+        },
+        D: {
+          big: false,
+          zoom: 2,
+          gesture: false,
+          desc: 'D：現況版面直接 scale(2)（對照組，預期會糊）',
+        },
+      }
+      const BIG_W = 1920,
+        BIG_H = 1080,
+        MAX_ZOOM = 4
+
+      const params = new URLSearchParams(location.search)
+      const group = GROUPS[params.get('g')] ? params.get('g') : 'A'
+      const videoId = /^[\w-]{11}$/.test(params.get('v') || '') ? params.get('v') : 'XfGDrvA6W8c'
+      const cfg = GROUPS[group]
+
+      const $ = (id) => document.getElementById(id)
+      const stage = $('stage'),
+        wrap = $('frame-wrap'),
+        gesture = $('gesture')
+      const log = (msg) => {
+        $('log').textContent = `${new Date().toLocaleTimeString()} ${msg}\n` + $('log').textContent
+      }
+
+      // 分組按鈕：換組＝整頁重新載入，確保每組都是乾淨的播放器
+      for (const key of Object.keys(GROUPS)) {
+        const b = document.createElement('button')
+        b.textContent = key
+        if (key === group) b.className = 'on'
+        b.onclick = () => {
+          params.set('g', key)
+          location.search = params.toString()
+        }
+        $('groups').append(b)
+      }
+      $('desc').textContent = cfg.desc
+      $('device').textContent =
+        `DPR ${devicePixelRatio}・視窗 ${innerWidth}×${innerHeight}・${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? 'standalone（PWA）' : '瀏覽器分頁'}`
+
+      // ---- 版面與變形 ----
+      let zoom = cfg.zoom,
+        tx = 0,
+        ty = 0
+
+      function layoutSize() {
+        const r = stage.getBoundingClientRect()
+        return cfg.big
+          ? { w: BIG_W, h: BIG_H, cw: r.width, ch: r.height }
+          : { w: r.width, h: r.height, cw: r.width, ch: r.height }
+      }
+
+      /** 夾住平移量，讓畫面不會被拖出影片範圍 */
+      function clamp() {
+        const { cw, ch } = layoutSize()
+        zoom = Math.min(MAX_ZOOM, Math.max(1, zoom))
+        const minX = cw - cw * zoom,
+          minY = ch - ch * zoom
+        tx = Math.min(0, Math.max(minX, tx))
+        ty = Math.min(0, Math.max(minY, ty))
+      }
+
+      function apply() {
+        const { w, h, cw } = layoutSize()
+        clamp()
+        const s = (cw / w) * zoom // 版面 → 螢幕的總縮放
+        wrap.style.width = `${w}px`
+        wrap.style.height = `${h}px`
+        wrap.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`
+        $('layout').textContent =
+          `${Math.round(w)}×${Math.round(h)} CSS px（實體 ${Math.round(w * devicePixelRatio)}×${Math.round(h * devicePixelRatio)}）`
+        $('shown').textContent =
+          `${Math.round(w * s)}×${Math.round(h * s)} CSS px（scale ${s.toFixed(3)}）`
+        $('zoom').textContent = `${zoom.toFixed(2)}×`
+      }
+
+      // 預設放大兩倍時，從畫面中央開始
+      function centerZoom() {
+        const { cw, ch } = layoutSize()
+        tx = (cw - cw * zoom) / 2
+        ty = (ch - ch * zoom) / 2
+      }
+      centerZoom()
+      apply()
+      addEventListener('resize', apply)
+
+      // ---- 手勢（只有 C 組）----
+      if (cfg.gesture) {
+        gesture.style.display = 'block'
+        const pts = new Map()
+        let start = null,
+          lastTap = 0
+        let frames = 0,
+          fpsStart = 0,
+          moving = false
+
+        const snapshot = () => {
+          const p = [...pts.values()]
+          const r = stage.getBoundingClientRect()
+          const mid =
+            p.length === 2
+              ? { x: (p[0].x + p[1].x) / 2 - r.left, y: (p[0].y + p[1].y) / 2 - r.top }
+              : { x: p[0].x - r.left, y: p[0].y - r.top }
+          const dist = p.length === 2 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0
+          return { mid, dist, zoom, tx, ty, n: p.length }
+        }
+
+        gesture.addEventListener('pointerdown', (e) => {
+          gesture.setPointerCapture(e.pointerId)
+          pts.set(e.pointerId, { x: e.clientX, y: e.clientY })
+          start = snapshot()
+          if (pts.size === 1) {
+            const now = performance.now()
+            if (now - lastTap < 300) {
+              zoom = 1
+              tx = 0
+              ty = 0
+              apply()
+              log('點兩下復原')
+            }
+            lastTap = now
+          }
+        })
+
+        gesture.addEventListener('pointermove', (e) => {
+          if (!pts.has(e.pointerId)) return
+          pts.set(e.pointerId, { x: e.clientX, y: e.clientY })
+          const cur = snapshot()
+          if (cur.n !== start.n) {
+            start = cur
+            return
+          } // 手指數改變時重設基準
+          if (cur.n === 2 && start.dist > 0) {
+            // 以兩指中點為中心縮放：中點下方的那個點，縮放前後要在同一個位置
+            const next = Math.min(MAX_ZOOM, Math.max(1, start.zoom * (cur.dist / start.dist)))
+            const k = next / start.zoom
+            zoom = next
+            tx = cur.mid.x - (start.mid.x - start.tx) * k
+            ty = cur.mid.y - (start.mid.y - start.ty) * k
+          } else if (cur.n === 1) {
+            tx = start.tx + (cur.mid.x - start.mid.x)
+            ty = start.ty + (cur.mid.y - start.mid.y)
+          }
+          apply()
+          if (!moving) {
+            moving = true
+            frames = 0
+            fpsStart = performance.now()
+            requestAnimationFrame(countFrame)
+          }
+        })
+
+        // 拖曳期間用 rAF 數幀，粗略判斷「拖起來順不順」
+        function countFrame() {
+          if (!moving) return
+          frames++
+          requestAnimationFrame(countFrame)
+        }
+        const end = (e) => {
+          pts.delete(e.pointerId)
+          if (pts.size) {
+            start = snapshot()
+            return
+          }
+          if (moving) {
+            moving = false
+            const sec = (performance.now() - fpsStart) / 1000
+            if (sec > 0.3) {
+              const fps = Math.round(frames / sec)
+              $('fps').innerHTML =
+                `<span class="${fps >= 50 ? 'good' : fps >= 30 ? 'ok' : 'bad'}">${fps} fps</span>（${sec.toFixed(1)} 秒）`
+              log(`拖曳 ${sec.toFixed(1)} 秒，${fps} fps`)
+            }
+          }
+        }
+        gesture.addEventListener('pointerup', end)
+        gesture.addEventListener('pointercancel', (e) => {
+          log('pointercancel（瀏覽器接管了手勢）')
+          end(e)
+        })
+      }
+      $('reset').onclick = () => {
+        zoom = cfg.zoom
+        centerZoom()
+        apply()
+      }
+
+      // ---- YouTube IFrame API ----
+      const QUALITY_RANK = {
+        tiny: 144,
+        small: 240,
+        medium: 360,
+        large: 480,
+        hd720: 720,
+        hd1080: 1080,
+        hd1440: 1440,
+        hd2160: 2160,
+        highres: 4320,
+      }
+      let player
+
+      function paintQuality(el, q) {
+        const p = QUALITY_RANK[q]
+        el.innerHTML = p
+          ? `<span class="${p >= 1080 ? 'good' : p >= 720 ? 'ok' : 'bad'}">${q}（${p}p）</span>`
+          : q || '—'
+      }
+
+      window.onYouTubeIframeAPIReady = () => {
+        player = new YT.Player('player', {
+          host: 'https://www.youtube-nocookie.com',
+          videoId,
+          width: '100%',
+          height: '100%',
+          // mute 只是為了讓自動播放不被擋，不影響畫質選擇
+          playerVars: {
+            autoplay: 1,
+            mute: 1,
+            rel: 0,
+            playsinline: 1,
+            enablejsapi: 1,
+            origin: location.origin,
+          },
+          events: {
+            onReady: () => {
+              log(`播放器就緒（${group} 組，${videoId}）`)
+              player.playVideo()
+            },
+            onPlaybackQualityChange: (e) => log(`畫質變成 ${e.data}`),
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.PLAYING) startTimer()
+            },
+            onError: (e) => log(`播放器錯誤 ${e.data}`),
+          },
+        })
+      }
+
+      // 播放累計 10 秒後記下當時的畫質（暫停不算）
+      let played = 0,
+        last = 0,
+        recorded = false
+      function startTimer() {
+        last = performance.now()
+      }
+      setInterval(() => {
+        if (!player?.getPlaybackQuality) return
+        const q = player.getPlaybackQuality()
+        paintQuality($('quality'), q)
+        $('levels').textContent = (player.getAvailableQualityLevels?.() || []).join(', ') || '—'
+        if (player.getPlayerState?.() === 1) {
+          const now = performance.now()
+          played += (now - last) / 1000
+          last = now
+          if (!recorded && played >= 10) {
+            recorded = true
+            paintQuality($('q10'), q)
+            log(`10 秒後畫質：${q}`)
+          }
+        }
+      }, 500)
+
+      $('play').onclick = () => player?.playVideo()
+      $('pause').onclick = () => player?.pauseVideo()
+
+      // 一鍵複製這一組的結果，方便貼回對話
+      $('copy').onclick = async () => {
+        const text = [
+          `組別 ${group}｜影片 ${videoId}`,
+          `裝置 ${$('device').textContent}`,
+          `10 秒後畫質 ${$('q10').textContent}`,
+          `目前畫質 ${$('quality').textContent}`,
+          `可用畫質 ${$('levels').textContent}`,
+          `iframe 版面 ${$('layout').textContent}`,
+          `螢幕上顯示 ${$('shown').textContent}`,
+          `拖曳 ${$('fps').textContent}`,
+        ].join('\n')
+        try {
+          await navigator.clipboard.writeText(text)
+          log('已複製')
+        } catch {
+          log('複製失敗（http 下 iOS 可能不允許），請截圖')
+        }
+      }
+
+      const s = document.createElement('script')
+      s.src = 'https://www.youtube.com/iframe_api'
+      s.onerror = () => log('IFrame API 載入失敗')
+      document.head.append(s)
+    </script>
+  </body>
+</html>

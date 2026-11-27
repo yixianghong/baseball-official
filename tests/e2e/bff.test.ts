@@ -367,6 +367,21 @@ describe('資安標頭', () => {
     expect(csp).not.toContain('frame-src https:')
   })
 
+  /**
+   * 前台的全畫面影片播放器要載入 YouTube 的 IFrame Player API。
+   *
+   * 少了這一條，點了縮圖只會停在「無法播放」—— 而原因只有 console 裡
+   * 一行 `Refused to load the script`。只開 `www.youtube.com`，不開整個 `https:`。
+   */
+  it('CSP 的 script-src 只多開 YouTube 的 IFrame API 網域', async () => {
+    const response = await fetch('/')
+    const csp = response.headers.get('content-security-policy') ?? ''
+    const scriptSrc = csp.split(';').find((d) => d.trim().startsWith('script-src')) ?? ''
+
+    expect(scriptSrc).toContain('https://www.youtube.com')
+    expect(scriptSrc).not.toMatch(/(^|\s)https:(\s|$)/)
+  })
+
   it('不洩漏技術棧資訊', async () => {
     const response = await fetch('/api/health')
     expect(response.headers.get('x-powered-by')).toBeFalsy()

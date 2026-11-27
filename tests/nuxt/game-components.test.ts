@@ -569,15 +569,7 @@ describe('GameClips', () => {
     expect(component.text()).toContain('第 1 局上')
   })
 
-  it('點了才換成播放器，而且用 nocookie 網域', async () => {
-    const component = await mount([clip(1, 'top')])
-
-    await component.find('button').trigger('click')
-
-    const iframe = component.find('iframe')
-    expect(iframe.exists()).toBe(true)
-    expect(iframe.attributes('src')).toContain('youtube-nocookie.com/embed/')
-  })
+  // 點了之後開的是全畫面播放器，見 tests/nuxt/game-clips-zoom.test.ts
 
   it('私人的片段不會出現', async () => {
     const component = await mount([clip(1, 'top', 'private'), clip(1, 'bottom')])

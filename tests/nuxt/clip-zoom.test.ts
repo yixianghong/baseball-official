@@ -1,0 +1,179 @@
+// @vitest-environment nuxt
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { flushPromises } from '@vue/test-utils'
+import GameClipZoom from '../../app/components/game/GameClipZoom.vue'
+
+/**
+ * 影片「放大看」的覆蓋層（spec `game-clip-zoom`）。
+ *
+ * YouTube 的 IFrame API 換成假的：這裡要驗的是「我們的控制列有沒有正確地
+ * 驅動播放器」，不是 YouTube 本身。
+ */
+const yt = vi.hoisted(() => {
+  const player = {
+    playVideo: vi.fn(),
+    pauseVideo: vi.fn(),
+    seekTo: vi.fn(),
+    getCurrentTime: vi.fn(() => 12),
+    getDuration: vi.fn(() => 45),
+    getPlayerState: vi.fn(() => 1),
+    destroy: vi.fn(),
+  }
+  const state: { options: any; fail: boolean } = { options: null, fail: false }
+  const Player = vi.fn(function (_el: unknown, options: any) {
+    state.options = options
+    return player
+  })
+  return { player, state, Player }
+})
+
+vi.mock('~/utils/youtube-player', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../app/utils/youtube-player')>()
+  return {
+    ...actual,
+    loadYouTubeIframeApi: vi.fn(async () => {
+      if (yt.state.fail) throw new actual.YouTubeApiError('load')
+      return { Player: yt.Player, PlayerState: { PLAYING: 1, PAUSED: 2, ENDED: 0, BUFFERING: 3 } }
+    }),
+  }
+})
+
+const $ = <T extends Element = HTMLElement>(selector: string) =>
+  document.body.querySelector<T>(selector)
+
+async function mount() {
+  const component = await mountSuspended(GameClipZoom, {
+    props: { videoId: 'abc12345678', title: '第 3 局上' },
+  })
+  await flushPromises()
+  return component
+}
+
+/** 模擬播放器就緒、開始播放 */
+function ready() {
+  yt.state.options.events.onReady({ target: yt.player })
+  yt.state.options.events.onStateChange({ data: 1, target: yt.player })
+}
+
+beforeEach(() => {
+  yt.state.fail = false
+  yt.state.options = null
+  vi.clearAllMocks()
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('版面（大版面縮小顯示）', () => {
+  it('iframe 的版面固定是 1920×1080 —— YouTube 照這個尺寸挑畫質', async () => {
+    await mount()
+    const layout = $('[data-testid="zoom-layout"]')!
+    expect(layout.style.width).toBe('1920px')
+    expect(layout.style.height).toBe('1080px')
+  })
+
+  it('手勢層是 HTML 元素，而且只有它設 touch-action: none', async () => {
+    // Chrome 不理會 SVG 子元素上的 touch-action，手指一動瀏覽器就接管手勢
+    await mount()
+    const gesture = $('[data-testid="zoom-gesture"]')!
+    expect(gesture).toBeInstanceOf(HTMLDivElement)
+    expect(gesture.classList.contains('touch-none')).toBe(true)
+  })
+
+  it('從頭自動播放，並帶 nocookie host', async () => {
+    await mount()
+    expect(yt.state.options.videoId).toBe('abc12345678')
+    expect(yt.state.options.playerVars.autoplay).toBe(1)
+    expect(yt.state.options.playerVars.start).toBeUndefined()
+    expect(yt.state.options.host).toBe('https://www.youtube-nocookie.com')
+  })
+})
+
+describe('放大模式的播放控制', () => {
+  it('暫停後再按播放', async () => {
+    await mount()
+    ready()
+    await flushPromises()
+
+    $<HTMLButtonElement>('button[aria-label="暫停"]')!.click()
+    expect(yt.player.pauseVideo).toHaveBeenCalled()
+
+    yt.state.options.events.onStateChange({ data: 2, target: yt.player })
+    await flushPromises()
+    $<HTMLButtonElement>('button[aria-label="播放"]')!.click()
+    expect(yt.player.playVideo).toHaveBeenCalled()
+  })
+
+  it('拖動進度條跳到指定秒數', async () => {
+    await mount()
+    ready()
+    await flushPromises()
+
+    const range = $<HTMLInputElement>('input[type="range"]')!
+    range.value = '30'
+    range.dispatchEvent(new Event('input'))
+    range.dispatchEvent(new Event('change'))
+    expect(yt.player.seekTo).toHaveBeenCalledWith(30, true)
+  })
+
+  it('控制列不在變形容器裡，放大到上限也不會被裁掉', async () => {
+    await mount()
+    const stage = $('[data-testid="zoom-stage"]')!
+    expect(stage.contains($('input[type="range"]'))).toBe(false)
+    expect(stage.contains($('button[aria-label="播放"]'))).toBe(false)
+  })
+
+  it('顯示目前時間與總長', async () => {
+    await mount()
+    ready()
+    await flushPromises()
+    expect($('[data-testid="zoom-time"]')!.textContent).toContain('0:12 / 0:45')
+  })
+})
+
+describe('離開放大模式', () => {
+  it('按關閉：交給 history.back()，由返回事件關掉', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    const component = await mount()
+
+    $<HTMLButtonElement>('button:not([aria-label])')!.click()
+    expect(back).toHaveBeenCalled()
+    expect(component.emitted('close')).toHaveLength(1)
+    back.mockRestore()
+  })
+
+  it('按返回鍵只關掉放大模式', async () => {
+    const component = await mount()
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(component.emitted('close')).toHaveLength(1)
+  })
+
+  it('打開時鎖住底下的頁面，關掉後還原（頁面停在原本的位置）', async () => {
+    document.documentElement.style.overflow = ''
+    const component = await mount()
+    expect(document.documentElement.style.overflow).toBe('hidden')
+
+    component.unmount()
+    expect(document.documentElement.style.overflow).toBe('')
+    expect(yt.player.destroy).toHaveBeenCalled()
+  })
+})
+
+describe('播放器載入失敗', () => {
+  it('顯示無法開啟，並且可以回到一般播放', async () => {
+    yt.state.fail = true
+    const component = await mount()
+
+    expect(document.body.textContent).toContain('無法播放這段影片')
+    const back = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '關閉' && b !== document.body.querySelector('button'),
+    )!
+    window.history.replaceState({}, '') // 沒有我們那一筆時直接關閉
+    back.click()
+    expect(component.emitted('close')).toHaveLength(1)
+  })
+})
