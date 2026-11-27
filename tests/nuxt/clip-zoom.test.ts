@@ -1,7 +1,8 @@
 // @vitest-environment nuxt
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
+import { ref } from 'vue'
 import GameClipZoom from '../../app/components/game/GameClipZoom.vue'
 
 /**
@@ -56,13 +57,20 @@ function ready() {
   yt.state.options.events.onStateChange({ data: 1, target: yt.player })
 }
 
+/** 「手機橫向」的 media query 結果，每個測試自己設定（預設直向）。 */
+const media = vi.hoisted(() => ({ overlay: false }))
+// 必須回傳真的 ref：模板裡會自動解開，普通的 { value } 物件在模板裡一律為真
+mockNuxtImport('useMediaQuery', () => () => ref(media.overlay))
+
 beforeEach(() => {
+  media.overlay = false
   yt.state.fail = false
   yt.state.options = null
   vi.clearAllMocks()
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -286,5 +294,126 @@ describe('單點切換播放／暫停', () => {
     await mount()
     expect(document.body.textContent).toContain('點一下暫停')
     expect(document.body.textContent).not.toContain('點兩下')
+  })
+})
+
+/**
+ * spec「手機橫向時影片吃滿高度」與「手機橫向播放中自動隱藏介面」。
+ */
+describe('手機橫向', () => {
+  const header = () => $('[data-testid="zoom-header"]')!
+  const controls = () => $('[data-testid="zoom-controls"]')!
+  const hidden = (el: HTMLElement) => el.classList.contains('opacity-0') && el.hasAttribute('inert')
+
+  function pointer(type: string, id: number, x: number, y: number, time: number) {
+    const event = new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true })
+    Object.defineProperty(event, 'timeStamp', { value: time })
+    $('[data-testid="zoom-gesture"]')!.dispatchEvent(event)
+  }
+
+  /** 橫向、播放中，並把計時器換成假的 */
+  async function mountLandscapePlaying() {
+    media.overlay = true
+    await mount()
+    vi.useFakeTimers()
+    ready()
+    await flushPromises()
+  }
+
+  it('直向：介面排在影片外，有提示文字，不帶疊加樣式', async () => {
+    await mount()
+    expect(header().classList.contains('absolute')).toBe(false)
+    expect(controls().classList.contains('absolute')).toBe(false)
+    expect(document.body.textContent).toContain('點一下暫停')
+  })
+
+  it('橫向：標題列與控制列疊在影片上，提示文字消失', async () => {
+    media.overlay = true
+    await mount()
+    expect(header().classList.contains('absolute')).toBe(true)
+    expect(controls().classList.contains('absolute')).toBe(true)
+    expect(document.body.textContent).not.toContain('點一下暫停')
+  })
+
+  it('播放 3 秒沒操作：介面淡出，而且不能用鍵盤聚焦（inert）', async () => {
+    await mountLandscapePlaying()
+    expect(hidden(controls())).toBe(false)
+
+    vi.advanceTimersByTime(3000)
+    await flushPromises()
+    expect(hidden(header())).toBe(true)
+    expect(hidden(controls())).toBe(true)
+  })
+
+  it('介面隱藏時點一下：暫停，介面回來並維持顯示', async () => {
+    await mountLandscapePlaying()
+    vi.advanceTimersByTime(3000)
+    await flushPromises()
+
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointerup', 1, 100, 100, 1080)
+    expect(yt.player.pauseVideo).toHaveBeenCalled()
+
+    yt.state.options.events.onStateChange({ data: 2, target: yt.player })
+    vi.advanceTimersByTime(10_000)
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
+  })
+
+  it('拖進度條時維持顯示，放開後重新計時 3 秒', async () => {
+    await mountLandscapePlaying()
+    const range = $<HTMLInputElement>('input[type="range"]')!
+
+    vi.advanceTimersByTime(2500)
+    range.value = '20'
+    range.dispatchEvent(new Event('input'))
+    vi.advanceTimersByTime(5000) // 拖的期間不隱藏
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
+
+    range.dispatchEvent(new Event('change'))
+    vi.advanceTimersByTime(2900)
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
+    vi.advanceTimersByTime(200)
+    await flushPromises()
+    expect(hidden(controls())).toBe(true)
+  })
+
+  it('手指還在畫面上（拖曳或縮放中）不隱藏，放開後重新計時', async () => {
+    await mountLandscapePlaying()
+    pointer('pointerdown', 1, 100, 100, 1000)
+    pointer('pointermove', 1, 160, 100, 1100)
+    vi.advanceTimersByTime(5000)
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
+
+    pointer('pointerup', 1, 160, 100, 6100)
+    vi.advanceTimersByTime(2900)
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
+    vi.advanceTimersByTime(200)
+    await flushPromises()
+    expect(hidden(controls())).toBe(true)
+  })
+
+  it('載入失敗時介面與關閉按鈕一直顯示', async () => {
+    media.overlay = true
+    yt.state.fail = true
+    await mount()
+    vi.useFakeTimers()
+    vi.advanceTimersByTime(10_000)
+    await flushPromises()
+    expect(hidden(header())).toBe(false)
+    expect(document.body.textContent).toContain('無法播放這段影片')
+  })
+
+  it('直向播放中 3 秒沒操作：介面維持顯示', async () => {
+    await mount()
+    vi.useFakeTimers()
+    ready()
+    vi.advanceTimersByTime(10_000)
+    await flushPromises()
+    expect(hidden(controls())).toBe(false)
   })
 })

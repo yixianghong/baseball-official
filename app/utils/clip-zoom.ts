@@ -31,6 +31,9 @@ export const MAX_ZOOM = 4
 export const TAP_MAX_MOVE = 10
 export const TAP_MAX_MS = 300
 
+/** 手機橫向播放中，多久沒操作就隱藏疊在影片上的介面。 */
+export const CONTROLS_HIDE_MS = 3000
+
 export interface ZoomView {
   /** 使用者的縮放倍率，1 = 剛好塞滿容器。 */
   zoom: number
@@ -153,4 +156,26 @@ export function zoomTransform(view: ZoomView, containerWidth: number): string {
 export function formatClipTime(seconds: number): string {
   const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
+/**
+ * 疊在影片上的介面（標題、關閉、控制列）現在該不該顯示。
+ *
+ * 只有「手機橫向的疊加版面、播放中、沒在操作、而且 3 秒內沒動過」才隱藏。
+ * 其餘一律顯示 —— 尤其是**載入中或失敗**：那時關閉按鈕是唯一的出口。
+ * 叫回介面不需要新手勢：播放中點一下會暫停，暫停就顯示。
+ */
+export function controlsVisible(state: {
+  /** 手機橫向、介面疊在影片上（直向與桌機為 false）。 */
+  overlay: boolean
+  ready: boolean
+  playing: boolean
+  /** 手指還在畫面上、或正在拖進度條。 */
+  interacting: boolean
+  /** 最近 `CONTROLS_HIDE_MS` 內有操作。 */
+  recentlyActive: boolean
+}): boolean {
+  return (
+    !state.overlay || !state.ready || !state.playing || state.interacting || state.recentlyActive
+  )
 }

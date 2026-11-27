@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   clampView,
+  CONTROLS_HIDE_MS,
+  controlsVisible,
   formatClipTime,
   isTap,
   panView,
@@ -116,6 +118,7 @@ function togglePlay() {
 
 function onSeekInput(event: Event) {
   seeking.value = true
+  markActive()
   currentTime.value = Number((event.target as HTMLInputElement).value)
 }
 
@@ -124,6 +127,7 @@ function onSeekCommit(event: Event) {
   currentTime.value = seconds
   player?.seekTo(seconds, true)
   seeking.value = false
+  markActive()
 }
 
 // ---- 縮放與拖曳 ----
@@ -145,6 +149,8 @@ function measure() {
 }
 
 const pointers = new Map<number, Point>()
+/** 手指還在畫面上（自動隱藏用）。`pointers` 是普通的 Map，不是響應式的，所以另外記。 */
+const fingerDown = ref(false)
 let gestureStart: { view: ZoomView; mid: Point; distance: number; count: number } | null = null
 
 /**
@@ -183,6 +189,8 @@ function onPointerDown(event: PointerEvent) {
     }
   }
   pointers.set(event.pointerId, point)
+  fingerDown.value = true
+  markActive()
   if (session) session.maxPointers = Math.max(session.maxPointers, pointers.size)
   resetGestureStart()
 }
@@ -222,6 +230,9 @@ function onPointerMove(event: PointerEvent) {
 function onPointerEnd(event: PointerEvent) {
   if (session && event.type === 'pointercancel') session.canceled = true
   pointers.delete(event.pointerId)
+  fingerDown.value = pointers.size > 0
+  // 放開才重新開始計時 —— 縮放到一半介面消失，看起來像畫面跳了一下
+  markActive()
   resetGestureStart()
 
   // 最後一根手指離開，這段觸碰結束
@@ -231,6 +242,41 @@ function onPointerEnd(event: PointerEvent) {
     if (isTap(ended)) onTap()
   }
 }
+
+// ---- 手機橫向：介面疊在影片上，播放中自動隱藏 ----
+
+/**
+ * 「手機橫向」要同時看方向與高度：**桌機視窗幾乎永遠是橫向**，只看方向的話
+ * 桌機也會進入疊加版面與自動隱藏（錄影頁踩過同一個坑，見 CLAUDE.md）。
+ * 500px 涵蓋所有手機橫向（Pro Max 約 430px 高），又低於平板與桌機。
+ */
+const overlay = useMediaQuery('(orientation: landscape) and (max-height: 500px)')
+
+/** 最近 `CONTROLS_HIDE_MS` 內有操作。一開始為 true：剛打開時介面要先看得到。 */
+const recentlyActive = ref(true)
+let hideTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 有操作就重新計時（重設而不是疊加計時器）。 */
+function markActive() {
+  recentlyActive.value = true
+  if (hideTimer) clearTimeout(hideTimer)
+  hideTimer = setTimeout(() => (recentlyActive.value = false), CONTROLS_HIDE_MS)
+}
+
+const showControls = computed(() =>
+  controlsVisible({
+    overlay: overlay.value,
+    ready: status.value === 'ready',
+    playing: playing.value,
+    interacting: fingerDown.value || seeking.value,
+    recentlyActive: recentlyActive.value,
+  }),
+)
+
+// 開始播放（包括剛打開時的自動播放、暫停後繼續）時從頭計時 3 秒
+watch(playing, (now) => {
+  if (now) markActive()
+})
 
 // ---- 單點切換播放／暫停 ----
 
@@ -308,6 +354,7 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   if (poll) clearInterval(poll)
   if (feedbackTimer) clearTimeout(feedbackTimer)
+  if (hideTimer) clearTimeout(hideTimer)
   player?.destroy()
   player = null
 })
@@ -321,7 +368,23 @@ onBeforeUnmount(() => {
       :aria-label="`播放：${title}`"
       class="fixed inset-0 z-50 flex flex-col bg-black pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-white"
     >
-      <div class="flex items-center justify-between gap-3 px-4 py-2">
+      <!--
+        手機橫向時標題列與控制列改為疊在影片上（絕對定位 + 漸層）。
+        ⚠️ 絕對定位貼的是外框的邊，不會自己避開 safe area —— 橫向時瀏海在左右，
+        所以位置要自己加上 env(safe-area-inset-*)。
+        隱藏時除了淡出還要 inert：pointer-events 擋得住觸控，擋不住鍵盤 Tab。
+      -->
+      <div
+        data-testid="zoom-header"
+        class="flex items-center justify-between gap-3 px-4 py-2 transition-opacity duration-300"
+        :class="[
+          overlay
+            ? 'absolute top-[env(safe-area-inset-top)] right-[env(safe-area-inset-right)] left-[env(safe-area-inset-left)] z-10 bg-linear-to-b from-black/70 to-transparent pb-6'
+            : '',
+          showControls ? '' : 'opacity-0',
+        ]"
+        :inert="!showControls"
+      >
         <p class="font-bold">{{ title }}</p>
         <button
           ref="closeButton"
@@ -405,7 +468,18 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="flex items-center gap-3 px-4 py-3">
+      <div
+        data-testid="zoom-controls"
+        class="flex items-center gap-3 px-4 py-3 transition-opacity duration-300"
+        :class="[
+          overlay
+            ? 'absolute right-[env(safe-area-inset-right)] bottom-[env(safe-area-inset-bottom)] left-[env(safe-area-inset-left)] z-10 bg-linear-to-t from-black/70 to-transparent pt-6'
+            : '',
+          showControls ? '' : 'opacity-0',
+        ]"
+        :inert="!showControls"
+        @pointerdown="markActive"
+      >
         <button
           type="button"
           class="flex size-10 shrink-0 items-center justify-center rounded-full bg-white/15"
@@ -447,7 +521,10 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <p class="px-4 pb-2 text-center text-xs text-white/60">點一下暫停・兩指放大・單指拖曳</p>
+      <!-- 橫向時這一行會吃掉一整行影片的高度，資訊量又低，所以不顯示 -->
+      <p v-if="!overlay" class="px-4 pb-2 text-center text-xs text-white/60">
+        點一下暫停・兩指放大・單指拖曳
+      </p>
     </div>
   </Teleport>
 </template>

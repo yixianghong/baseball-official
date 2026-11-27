@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   clampView,
+  controlsVisible,
   formatClipTime,
   isTap,
   MAX_ZOOM,
@@ -141,5 +142,40 @@ describe('formatClipTime', () => {
     [-3, '0:00'],
   ])('%s 秒 → %s', (seconds, text) => {
     expect(formatClipTime(seconds)).toBe(text)
+  })
+})
+
+describe('controlsVisible（手機橫向播放中自動隱藏介面）', () => {
+  /** 唯一會隱藏的情況：橫向疊加、播放中、沒在操作、3 秒內沒動 */
+  const hidden = {
+    overlay: true,
+    ready: true,
+    playing: true,
+    interacting: false,
+    recentlyActive: false,
+  }
+
+  it('橫向播放中、超過 3 秒沒操作：隱藏', () => {
+    expect(controlsVisible(hidden)).toBe(false)
+  })
+
+  it('直向（或桌機）一律顯示', () => {
+    expect(controlsVisible({ ...hidden, overlay: false })).toBe(true)
+  })
+
+  it('還沒就緒或載入失敗一律顯示（關閉按鈕是唯一的出口）', () => {
+    expect(controlsVisible({ ...hidden, ready: false })).toBe(true)
+  })
+
+  it('暫停一律顯示', () => {
+    expect(controlsVisible({ ...hidden, playing: false })).toBe(true)
+  })
+
+  it('手指還在畫面上或正在拖進度條時顯示', () => {
+    expect(controlsVisible({ ...hidden, interacting: true })).toBe(true)
+  })
+
+  it('3 秒內有操作時顯示', () => {
+    expect(controlsVisible({ ...hidden, recentlyActive: true })).toBe(true)
   })
 })
