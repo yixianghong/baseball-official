@@ -67,6 +67,33 @@ const filtered = computed(() => {
   return list.filter((game) => game.status === filter.value)
 })
 
+/**
+ * 點整列就進編輯頁。
+ *
+ * 「點進去改」是這張表最常做的事，而手機上對手名字那一格的連結很小、
+ * 又常常被橫向捲動推到一半。整列都能點，手指落在哪一格都對。
+ *
+ * 連結本身還留著（對手名字）：鍵盤 Tab 得到、可以長按／中鍵開新分頁，
+ * 列上的 click 只是替滑鼠與手指補一個更大的點擊範圍，不取代它。
+ * 三種情況不攔：
+ * - 點在連結或按鈕上（⋮ 選單的按鈕在列裡；選單本身 teleport 到 body，
+ *   事件不會冒泡到這裡）—— 交給它們自己處理，不然會導覽兩次
+ * - 正在選取文字（想複製場地名稱的人不該被帶走）
+ * - 按著 ⌘／Ctrl：照連結的慣例開新分頁
+ */
+function openRow(event: MouseEvent, id: string) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('a, button, input, select, textarea')) return
+  if (window.getSelection()?.toString()) return
+
+  const path = `/admin/games/${id}`
+  if (event.metaKey || event.ctrlKey) {
+    window.open(path, '_blank', 'noopener')
+    return
+  }
+  navigateTo(path)
+}
+
 async function handleDelete(id: string) {
   await removeGame(id)
   await refresh()
@@ -149,8 +176,9 @@ useHead({ title: '賽事管理' })
           <tr
             v-for="game in filtered"
             :key="game.id"
-            class="border-t border-border"
+            class="group cursor-pointer border-t border-border hover:bg-surface-muted"
             :class="needsResultUpdate(game, today) ? 'bg-warning/5' : ''"
+            @click="openRow($event, game.id)"
           >
             <!--
               手機上時間換到日期下面：這一欄若是「10/21（三） 15:00」一整行，
@@ -164,8 +192,8 @@ useHead({ title: '賽事管理' })
               </span>
             </td>
             <!--
-              對手名字直接是編輯頁的連結：「點進去改」是這張表最常做的事，
-              不該每次都要先打開右邊的 ⋮ 選單。選單仍然保留（刪除在那裡）。
+              整列都可以點進編輯頁（`openRow()`），但對手名字仍然是真正的連結：
+              鍵盤 Tab 得到、可以開新分頁。選單仍然保留（刪除在那裡）。
             -->
             <td class="px-4 py-3 font-medium">
               <NuxtLink
@@ -202,7 +230,7 @@ useHead({ title: '賽事管理' })
               要用混好的同一個顏色。
             -->
             <td
-              class="sticky right-0 z-10 w-px px-2 py-3 shadow-[inset_1px_0_0_0_var(--color-border)]"
+              class="sticky right-0 z-10 w-px px-2 py-3 shadow-[inset_1px_0_0_0_var(--color-border)] group-hover:bg-surface-muted"
               :class="
                 needsResultUpdate(game, today)
                   ? 'bg-[color-mix(in_srgb,var(--color-warning)_5%,var(--color-surface))]'
