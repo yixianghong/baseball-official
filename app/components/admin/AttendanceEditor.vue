@@ -66,49 +66,10 @@ function setNote(index: number, note: string) {
   next[index] = { ...entry, note }
   model.value = next
 }
-
-/**
- * 套用截圖辨識的結果。
- *
- * 名單裡還沒有的球員會先補進來 —— 通常的使用順序是「投票完直接上傳截圖」，
- * 不該要求使用者得先按一次「帶入現役名單」才能用。
- *
- * 只動辨識結果涵蓋到的人；沒出現在截圖裡的球員維持原本的狀態，
- * 這樣分兩次上傳（例如先投票、後來有人補回覆）也不會把先前的回覆洗掉。
- */
-function applyRecognized(entries: Array<{ playerId: string; status: AttendanceStatus }>) {
-  const byId = new Map(model.value.map((entry) => [entry.playerId, entry]))
-
-  for (const { playerId, status } of entries) {
-    const existing = byId.get(playerId)
-    if (existing) {
-      byId.set(playerId, { ...existing, status })
-      continue
-    }
-
-    const player = props.players.find((item) => item.id === playerId)
-    if (!player) continue
-    byId.set(playerId, {
-      playerId: player.id,
-      name: player.name,
-      number: player.number,
-      status,
-      note: '',
-    })
-  }
-
-  // 依現役名單的順序重排，維持與「帶入現役名單」一致的排列
-  const order = new Map(props.players.map((player, index) => [player.id, index]))
-  model.value = [...byId.values()].sort(
-    (a, b) => (order.get(a.playerId) ?? 999) - (order.get(b.playerId) ?? 999),
-  )
-}
 </script>
 
 <template>
   <div class="space-y-4">
-    <AdminAttendanceImport :players="players" @apply="applyRecognized" />
-
     <p v-if="model.length" class="flex flex-wrap gap-x-5 gap-y-1 text-fluid-sm">
       <span class="text-success">出席 {{ counts.yes }}</span>
       <span class="text-warning">待確認 {{ counts.maybe }}</span>

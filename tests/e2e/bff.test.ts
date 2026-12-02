@@ -402,7 +402,6 @@ describe('後台權限：所有寫入都需要登入', () => {
     ['POST', '/api/admin/ai/parse-schedule'],
     ['POST', '/api/admin/ai/parse-scoreboard'],
     ['POST', '/api/admin/ai/parse-roster'],
-    ['POST', '/api/admin/ai/parse-attendance'],
     ['POST', '/api/admin/ai/parse-plays'],
     ['POST', '/api/admin/ai/describe-half-inning'],
     ['PUT', '/api/admin/games/g1/plays'],
@@ -868,7 +867,6 @@ describe('資料寫入與讀取', () => {
     ['/api/admin/ai/parse-schedule', { teamNames: ['城市棒球隊'] }],
     ['/api/admin/ai/parse-scoreboard', { teamNames: ['城市棒球隊'] }],
     ['/api/admin/ai/parse-roster', {}],
-    ['/api/admin/ai/parse-attendance', { roster: [{ id: 'p1', name: '陳冠宇', number: '1' }] }],
   ])('未設定 Gemini 金鑰時 %s 給出可理解的說明而非泛用錯誤', async (path, extra) => {
     const { cookie, csrfToken } = await login()
 

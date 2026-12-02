@@ -1,7 +1,6 @@
 import type {
   DescribeHalfInningRequest,
   DescribeHalfInningResponse,
-  ParseAttendanceResponse,
   ParsePlaysRequest,
   ParsePlaysResponse,
   ParseRosterResponse,
@@ -28,7 +27,6 @@ const ENDPOINTS = {
   parseSchedule: '/admin/ai/parse-schedule',
   parseScoreboard: '/admin/ai/parse-scoreboard',
   parseRoster: '/admin/ai/parse-roster',
-  parseAttendance: '/admin/ai/parse-attendance',
   parsePlays: '/admin/ai/parse-plays',
   describeHalfInning: '/admin/ai/describe-half-inning',
 } as const
@@ -96,24 +94,6 @@ export function useAiActions() {
       return await post<ParseRosterResponse>(ENDPOINTS.parseRoster, {
         imageBase64: image.base64,
         mimeType: image.mimeType,
-      })
-    },
-
-    /**
-     * 辨識出席調查的截圖（LINE 投票、接龍訊息等）。
-     *
-     * 一定要把現有名單傳進來 —— 名字對應是由模型完成的，沒有名單它只能回
-     * 暱稱字串，後台還是得一個一個手動指定。
-     */
-    async parseAttendance(
-      file: File,
-      roster: Array<{ id: string; name: string; number: string }>,
-    ): Promise<ParseAttendanceResponse> {
-      const image = await prepareImage(file)
-      return await post<ParseAttendanceResponse>(ENDPOINTS.parseAttendance, {
-        imageBase64: image.base64,
-        mimeType: image.mimeType,
-        roster,
       })
     },
 

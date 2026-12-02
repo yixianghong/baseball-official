@@ -3,7 +3,6 @@ import { createExternalClient } from './external'
 import { AppError, ERROR_CODE } from './errors'
 import {
   LOW_CONFIDENCE_THRESHOLD,
-  parseAttendanceResponseSchema,
   parseRosterResponseSchema,
   parsedPlaySchema,
   parsePlaysResponseSchema,
@@ -15,8 +14,6 @@ import {
   type ParsedPlay,
   type ParsePlaysRequest,
   type ParsePlaysResponse,
-  type ParseAttendanceRequest,
-  type ParseAttendanceResponse,
   type ParseRosterRequest,
   type ParseRosterResponse,
   type ParseScheduleRequest,
@@ -628,142 +625,6 @@ function normalizeYear(input: unknown): number | null {
   const currentYear = new Date().getFullYear()
   if (value >= 1900 && value <= currentYear + 1) return Math.round(value)
   return null
-}
-
-const ATTENDANCE_RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    entries: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          playerId: {
-            type: 'STRING',
-            description: '對應到的球員 id，必須是名單中出現過的 id。對不上就填空字串',
-          },
-          displayName: { type: 'STRING', description: '截圖上顯示的名字，原樣輸出' },
-          status: { type: 'STRING', enum: ['yes', 'no', 'maybe', 'pending'] },
-          confidence: { type: 'NUMBER', description: '對這一筆（含名字對應）的把握程度，0 到 1' },
-        },
-        required: ['displayName', 'status', 'confidence'],
-      },
-    },
-    warnings: {
-      type: 'ARRAY',
-      items: { type: 'STRING' },
-      description: '辨識過程中不確定或可能有誤的地方，用繁體中文描述',
-    },
-  },
-  required: ['entries'],
-} as const
-
-/**
- * 辨識出席調查的截圖。
- *
- * 球隊的出席調查多半在 LINE 上進行 —— 投票功能、接龍訊息、或單純的
- * 「+1」回覆。這支函式讀一張截圖，回傳每個人的出席狀態。
- *
- * ## 名字對應才是難點
- * LINE 上顯示的是暱稱，常常不是本名：「阿豪」是「張志豪」、「冠宇」少了姓。
- * 所以這裡把**現有的球員名單一起送給模型**，讓它做對應 —— 讀音、字形、
- * 部分相符這種判斷，交給模型比在後端寫一套字串比對規則可靠得多。
- *
- * 對不上的名字不會被丟掉，而是帶著 `playerId: ''` 回去，由後台手動指定。
- */
-export async function parseAttendanceImage(
-  event: H3Event,
-  request: ParseAttendanceRequest,
-): Promise<ParseAttendanceResponse> {
-  const rosterLines = request.roster
-    .map(
-      (player) => `- id=${player.id}｜${player.number ? `#${player.number} ` : ''}${player.name}`,
-    )
-    .join('\n')
-
-  const prompt = [
-    '這張圖片是球隊某場比賽的出席調查，可能是 LINE 的投票結果、接龍訊息，或群組裡的回覆。',
-    '',
-    '球隊名單如下：',
-    rosterLines || '（名單是空的）',
-    '',
-    '請讀出每一個人的出席狀態：',
-    '- displayName：截圖上顯示的名字，原樣輸出（可能是暱稱）。',
-    '- playerId：對應到的球員 id，**必須是上面名單中出現過的 id**。',
-    '  截圖上是暱稱時請依讀音、字形或部分相符判斷，例如「阿豪」對應到「張志豪」、',
-    '  「冠宇」對應到「陳冠宇」。真的對不上就填空字串，不要硬湊。',
-    '- status：出席狀態，只能是下面四個值之一：',
-    '  yes＝出席（「出席」「參加」「+1」「可以」「OK」「✅」或投票投給出席那一欄）',
-    '  no＝不出席（「不出席」「請假」「無法參加」「不行」「❌」）',
-    '  maybe＝待確認（「可能」「不一定」「再看看」「?」）',
-    '  pending＝看不出來他表達了什麼',
-    '- confidence：你對這一筆的把握程度（包含名字對應是否正確），0 到 1。',
-    '',
-    '注意事項：',
-    '- 投票類的截圖通常一個選項底下列出多個名字，那一整組人都算同一個狀態。',
-    '- 同一個人重複出現時（例如改過票），以最後一次的回覆為準，只輸出一筆。',
-    '- 不是球隊成員的人（例如群組裡的其他人）也照樣輸出，playerId 留空即可，',
-    '  由後台的人決定要不要用。',
-    '- 沒有出現在截圖裡的球員不要輸出，不要自行補上。',
-  ].join('\n')
-
-  const raw = await generate<{
-    entries?: Array<Record<string, unknown>>
-    warnings?: string[]
-  }>(event, prompt, request.imageBase64, request.mimeType, ATTENDANCE_RESPONSE_SCHEMA)
-
-  const validIds = new Set(request.roster.map((player) => player.id))
-
-  const entries = (raw.entries ?? [])
-    .map((entry) => {
-      const playerId = String(entry.playerId ?? '').trim()
-      return {
-        // 模型偶爾會生出名單裡沒有的 id，那種一律當作沒對應到
-        playerId: validIds.has(playerId) ? playerId : '',
-        displayName: String(entry.displayName ?? '').trim(),
-        status: normalizeAttendanceStatus(entry.status),
-        confidence: clamp01(Number(entry.confidence ?? 0)),
-      }
-    })
-    .filter((entry) => entry.displayName.length > 0)
-
-  const warnings = [...(raw.warnings ?? []).map(String)]
-
-  const unmatched = entries.filter((entry) => !entry.playerId).length
-  if (unmatched > 0) {
-    warnings.push(`有 ${unmatched} 個名字對不上名單中的球員，請在下方手動指定或略過。`)
-  }
-
-  // 同一位球員被對應到兩次，代表模型把兩個名字都算到同一個人身上
-  const ids = entries.map((entry) => entry.playerId).filter(Boolean)
-  const duplicated = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))]
-  if (duplicated.length > 0) {
-    const names = duplicated.map(
-      (id) => request.roster.find((player) => player.id === id)?.name ?? id,
-    )
-    warnings.push(`${names.join('、')} 被對應到兩次以上，請確認是不是不同的人。`)
-  }
-
-  if (entries.length === 0 && warnings.length === 0) {
-    warnings.push('這張圖片中沒有讀到任何出席回覆，請確認圖片內容。')
-  }
-
-  return parseAttendanceResponseSchema.parse({ entries, warnings })
-}
-
-/**
- * 把模型回的出席狀態正規化。
- *
- * prompt 已限定只能回四個值之一，這裡處理它偶爾回中文或其他寫法的情況。
- * 認不得的一律當成「未回覆」——猜一個出席狀態填進去，教練會照著錯的人數
- * 準備裝備。寧可讓那一列空著等人確認。
- */
-export function normalizeAttendanceStatus(input: unknown): 'yes' | 'no' | 'maybe' | 'pending' {
-  const text = String(input ?? '')
-    .trim()
-    .toLowerCase()
-  if (text === 'yes' || text === 'no' || text === 'maybe') return text
-  return 'pending'
 }
 
 /**

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { attendanceStatusSchema, homeAwaySchema, inningScoreSchema, sideTotalsSchema } from './game'
+import { homeAwaySchema, inningScoreSchema, sideTotalsSchema } from './game'
 import { handSchema, positionSchema } from './player'
 import { battedTypeSchema, playResultSchema } from './play'
 import { gameHalfSchema } from './half-inning'
@@ -164,46 +164,6 @@ export const parseRosterResponseSchema = z.object({
 export type ParseRosterResponse = z.infer<typeof parseRosterResponseSchema>
 
 /**
- * 辨識出席投票截圖的請求。
- *
- * `roster` 是現有的球員名單，會一起送給模型做名字對應 —— LINE 上的暱稱
- * 常常不是本名（「阿豪」可能是「張志豪」），這種判斷交給模型比在後端寫
- * 字串比對規則可靠得多。
- */
-export const parseAttendanceRequestSchema = imagePayloadSchema.extend({
-  roster: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        name: z.string().min(1),
-        number: z.string().default(''),
-      }),
-    )
-    .max(80),
-})
-
-export type ParseAttendanceRequest = z.infer<typeof parseAttendanceRequestSchema>
-
-/** 辨識出的一筆出席回覆。 */
-export const parsedAttendanceSchema = z.object({
-  /** 對應到的球員 id。對不上名單時為空字串，由後台手動指定。 */
-  playerId: z.string().default(''),
-  /** 截圖上顯示的名字（可能是暱稱），供人工核對用。 */
-  displayName: z.string().default(''),
-  status: attendanceStatusSchema.default('pending'),
-  confidence: z.number().min(0).max(1).default(0),
-})
-
-export type ParsedAttendance = z.infer<typeof parsedAttendanceSchema>
-
-export const parseAttendanceResponseSchema = z.object({
-  entries: z.array(parsedAttendanceSchema).default([]),
-  warnings: z.array(z.string()).default([]),
-})
-
-export type ParseAttendanceResponse = z.infer<typeof parseAttendanceResponseSchema>
-
-/**
  * 可接受的音訊格式（逐打席的語音登錄）。
  *
  * ## ⚠️ 這份清單是實測出來的，不是照文件抄的
@@ -227,8 +187,7 @@ export const audioMimeSchema = z.enum([
 /**
  * 用語音登錄逐打席的請求。
  *
- * 把名冊與「已經登錄了什麼」一起送給模型，理由和出席截圖辨識
- * （`parseAttendanceRequestSchema`）相同：這種對應交給模型比在後端寫字串
+ * 把名冊與「已經登錄了什麼」一起送給模型：這種對應交給模型比在後端寫字串
  * 比對規則可靠得多。講的人會說「24 號三壘安打」，而 24 號是誰、現在輪到
  * 第幾棒、還剩幾個出局，都是判斷的依據。
  */
