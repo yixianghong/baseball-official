@@ -261,3 +261,51 @@ describe('LineupEditor 的拖曳排序', () => {
     expect(latest().map((entry) => entry.name)).toEqual(['林建良', '陳冠宇', '王柏翔'])
   })
 })
+
+/**
+ * 自行輸入的支援球員。
+ *
+ * 線上發生過：第五棒原本選了 #28，改成「（自行輸入）」後背號 28 留在那一棒上，
+ * 而畫面上沒有背號欄 —— 使用者只好把「#99」打進姓名，圖卡印出「#28 #99 謝承憲」。
+ */
+describe('LineupEditor 的自行輸入', () => {
+  it('從球員切回自行輸入時，姓名與背號一起清空', async () => {
+    let current: LineupEntry[] = [
+      { order: 1, playerId: 'p1', name: '陳冠宇', number: '1', position: 'P' },
+    ]
+    const component = await mountSuspended(LineupEditor, {
+      props: {
+        players,
+        modelValue: current,
+        'onUpdate:modelValue': (value: LineupEntry[]) => {
+          current = value
+        },
+      },
+    })
+
+    await component.find('select').setValue('')
+
+    expect(current[0]).toMatchObject({ playerId: '', name: '', number: '' })
+  })
+
+  it('自行輸入的那一棒有背號欄，而且寫得回打線', async () => {
+    let current: LineupEntry[] = [
+      { order: 1, playerId: '', name: '謝承憲', number: '', position: '2B' },
+    ]
+    const component = await mountSuspended(LineupEditor, {
+      props: {
+        players,
+        modelValue: current,
+        'onUpdate:modelValue': (value: LineupEntry[]) => {
+          current = value
+        },
+      },
+    })
+
+    expect(component.text()).toContain('背號')
+    const numberInput = component.findAll('input')[0]!
+    await numberInput.setValue('99')
+
+    expect(current[0]).toMatchObject({ name: '謝承憲', number: '99' })
+  })
+})

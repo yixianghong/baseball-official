@@ -204,7 +204,14 @@ function move(index: number, direction: -1 | 1) {
   model.value = next.map((entry, i) => ({ ...entry, order: i + 1 }))
 }
 
-/** 選了球員就把姓名與背號一起帶入（存快照），並沿用他的主要守位。 */
+/**
+ * 選了球員就把姓名與背號一起帶入（存快照），並沿用他的主要守位。
+ *
+ * ⚠️ 切回「（自行輸入）」時**姓名與背號要一起清空**。原本只清 `playerId`，
+ * 上一位的背號就留在這一棒上 —— 而畫面上當時沒有背號欄，看不到也改不了。
+ * 線上發生過：第五棒原本是 #28 張宏宇，改成自行輸入、姓名打「#99 謝承憲」，
+ * 出賽名單圖卡印出「#28 #99 謝承憲」。
+ */
 function onPlayerChange(index: number, playerId: string) {
   const entry = model.value[index]
   if (!entry) return
@@ -219,7 +226,7 @@ function onPlayerChange(index: number, playerId: string) {
         number: player.number,
         position: player.positions[0] ?? entry.position,
       }
-    : { ...entry, playerId: '' }
+    : { ...entry, playerId: '', name: '', number: '' }
   model.value = next
 }
 
@@ -340,14 +347,27 @@ function fillFromRoster() {
             :options="optionsFor(index)"
             @update:model-value="onPlayerChange(index, $event)"
           />
-          <!-- 沒有從名單選人時，姓名要自己打（支援球員） -->
-          <UiBaseInput
-            v-if="!entry.playerId"
-            label="姓名"
-            :model-value="entry.name"
-            placeholder="支援球員姓名"
-            @update:model-value="updateEntry(index, { name: $event })"
-          />
+          <!--
+            沒有從名單選人時，姓名與背號要自己打（支援球員）。
+            背號一定要有自己的欄位：少了它，人會把背號打進姓名裡，
+            圖卡上就變成「#背號 #背號 姓名」。
+          -->
+          <div v-if="!entry.playerId" class="grid grid-cols-[5rem_minmax(0,1fr)] gap-2">
+            <UiBaseInput
+              label="背號"
+              :model-value="entry.number"
+              digits
+              :maxlength="3"
+              placeholder="99"
+              @update:model-value="updateEntry(index, { number: $event })"
+            />
+            <UiBaseInput
+              label="姓名"
+              :model-value="entry.name"
+              placeholder="支援球員姓名"
+              @update:model-value="updateEntry(index, { name: $event })"
+            />
+          </div>
         </div>
 
         <UiBaseSelect
